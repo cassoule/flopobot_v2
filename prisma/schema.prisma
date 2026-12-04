@@ -21,6 +21,8 @@ model User {
   isAkhy        Int    @default(0)
   isAdmin       Int    @default(0)
   isDev         Int    @default(0)
+  /// Beta tester: early access to games in testing (FlopoDrive).
+  isBeta        Int    @default(0)
   elo           Elo?
   skins         Skin[]
   csSkins       CsSkin[]      @relation("CsSkins")

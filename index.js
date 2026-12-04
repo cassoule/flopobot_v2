@@ -6,6 +6,7 @@ import { app } from "./src/server/app.js";
 import { client } from "./src/bot/client.js";
 import { initializeEvents } from "./src/bot/events.js";
 import { initializeSocket } from "./src/server/socket.js";
+import { initializeDrive } from "./src/server/drive.js";
 import { setupCronJobs } from "./src/utils/index.js";
 
 // --- SERVER INITIALIZATION ---
@@ -23,6 +24,7 @@ export const io = new Server(server, {
 	pingTimeout: 5000,
 });
 initializeSocket(io, client);
+initializeDrive(io);
 
 // --- BOT INITIALIZATION ---
 initializeEvents(client, io);

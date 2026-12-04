@@ -10,6 +10,7 @@ import { pokerRoutes } from "./routes/poker.js";
 import { solitaireRoutes } from "./routes/solitaire.js";
 import { sudokuRoutes } from "./routes/sudoku.js";
 import { motsFlechesRoutes } from "./routes/motsFleches.js";
+import { driveRoutes } from "./drive.js";
 import { getSocketIo } from "./socket.js";
 import { blackjackRoutes } from "./routes/blackjack.js";
 import { marketRoutes } from "./routes/market.js";
@@ -111,6 +112,9 @@ app.use("/api/sudoku", sudokuRoutes(client, io));
 
 // Mots Fléchés-specific routes
 app.use("/api/mots-fleches", motsFlechesRoutes(client, io));
+
+// FlopoDrive (beta access)
+app.use("/api/drive", driveRoutes());
 
 // Blackjack-specific routes
 app.use("/api/blackjack", blackjackRoutes(client, io));

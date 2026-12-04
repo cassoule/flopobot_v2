@@ -662,13 +662,14 @@ export function apiRoutes(client, io) {
 			if (!requester || requester.isAdmin !== 1) {
 				return res.status(403).json({ error: "Access denied." });
 			}
-			const { coins, warns, isAkhy, isAdmin, isDev } = req.body;
+			const { coins, warns, isAkhy, isAdmin, isDev, isBeta } = req.body;
 			const updateData = { id: req.params.id };
 			if (coins !== undefined) updateData.coins = parseInt(coins);
 			if (warns !== undefined) updateData.warns = parseInt(warns);
 			if (isAkhy !== undefined) updateData.isAkhy = isAkhy ? 1 : 0;
 			if (isAdmin !== undefined) updateData.isAdmin = isAdmin ? 1 : 0;
 			if (isDev !== undefined) updateData.isDev = isDev ? 1 : 0;
+			if (isBeta !== undefined) updateData.isBeta = isBeta ? 1 : 0;
 
 			const updatedUser = await userService.updateUser(updateData);
 
