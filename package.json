@@ -32,7 +32,6 @@
 		"dotenv": "^16.6.1",
 		"express": "^4.22.3",
 		"jsonwebtoken": "^9.0.3",
-		"flopodrive": "file:../flopodrive",
 		"mots-fleches": "file:../mots-fleches",
 		"node-cron": "^3.0.3",
 		"openai": "^4.104.0",

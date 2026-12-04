@@ -1,11 +1,11 @@
 import express from "express";
-import { attachDriveRooms } from "flopodrive/server/drive-rooms.js";
+import { attachDriveRooms } from "./drive-rooms.js";
 import prisma from "../prisma/client.js";
 import { maintenance } from "../game/state.js";
 import { requireAuth, verifyToken } from "./middleware/auth.js";
 
 /**
- * FlopoDrive (the 3D racing game served at /drive/, own repo ../flopodrive).
+ * FlopoDrive (the 3D racing game served at /drive/, own repo cassoule/flopodrive).
  *
  * For now the game is a closed beta: only users with the "Bêta" role (users.isBeta, set
  * from the admin panel) may play. The game asks GET /api/drive/access when it loads, and
