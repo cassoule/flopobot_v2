@@ -1,2 +1,3 @@
-# Kept identical to flopodrive/server/drive-rooms.js (copied from there).
+# Kept identical to flopodrive/server/drive-rooms.js and drive-daily.js (copied from there).
 src/server/drive-rooms.js
+src/server/drive-daily.js

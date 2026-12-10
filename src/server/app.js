@@ -49,6 +49,9 @@ app.post("/interactions", verifyKeyMiddleware(process.env.PUBLIC_KEY), async (re
 // Stripe webhook endpoint needs raw body for signature verification
 app.use("/api/buy-coins", express.raw({ type: "application/json" }));
 
+// FlopoDrive runs carry their ghost (≈ 1 KB per second of driving): a larger limit there.
+app.use("/api/drive/daily/runs", express.json({ limit: "600kb" }));
+
 // JSON Body Parser Middleware
 app.use(express.json());
 

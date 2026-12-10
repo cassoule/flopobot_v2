@@ -37,6 +37,7 @@ model User {
   sotdStats     SotdStat[]
   sudokuStats   SudokuStat[]
   motsFlechesStats MotsFlechesStat[]
+  driveOtdRuns  DriveOtdRun[]
   transactions  Transaction[]
   patchNotes    PatchNote[]
 
@@ -268,6 +269,46 @@ model MotsFlechesStat {
 
   @@unique([otdId, userId])
   @@map("mots_fleches_stats")
+}
+
+/// FlopoDrive: the track of the day (one per date, Paris time). The map is the game's
+/// query string (seed + settings), fixed by the first run posted that day.
+model DriveOtd {
+  id        Int      @id @default(autoincrement())
+  date      String   @unique
+  map       String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  runs DriveOtdRun[]
+
+  @@map("drive_otd")
+}
+
+/// A player's best run on a track of the day (the leaderboard), with its ghost.
+model DriveOtdRun {
+  id         String   @id
+  otdId      Int      @map("otd_id")
+  userId     String   @map("user_id")
+  /// Race time (ms).
+  time       Int
+  /// JSON: race time (ms) at each gate after the start.
+  splits     String
+  car        String
+  /// JSON: the car's appearance (paint, pattern…), to draw the ghost.
+  appearance String?
+  /// Encoded ghost of the run (≈ 1 KB per second).
+  ghost      String?
+  /// Finished runs that day.
+  runs       Int      @default(1)
+  /// When the best was set (ties: the first to set it ranks higher).
+  setAt      DateTime @map("set_at")
+
+  otd  DriveOtd @relation(fields: [otdId], references: [id])
+  user User     @relation(fields: [userId], references: [id])
+
+  @@unique([otdId, userId])
+  @@index([otdId, time, setAt])
+  @@map("drive_otd_runs")
 }
 
 model UserFeaturedSkin {
