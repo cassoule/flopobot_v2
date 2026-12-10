@@ -1,5 +1,7 @@
 import express from "express";
 import { attachDriveRooms } from "./drive-rooms.js";
+import { DailyError, createDriveDaily } from "./drive-daily.js";
+import { driveDailyStore } from "../services/driveDaily.service.js";
 import prisma from "../prisma/client.js";
 import { maintenance } from "../game/state.js";
 import { requireAuth, verifyToken } from "./middleware/auth.js";
@@ -10,7 +12,17 @@ import { requireAuth, verifyToken } from "./middleware/auth.js";
  * For now the game is a closed beta: only users with the "Bêta" role (users.isBeta, set
  * from the admin panel) may play. The game asks GET /api/drive/access when it loads, and
  * the multiplayer namespace (socket.io /drive) refuses everyone else.
+ *
+ * Track of the day (see drive-daily.js, a copy of the game's server/drive-daily.js): one
+ * short track a day for everyone, and a global leaderboard that freezes at midnight
+ * (Paris), when the next track comes out.
  */
+
+const daily = createDriveDaily(driveDailyStore);
+
+/** Posting runs: at most one every few seconds per player (a run takes 30 s or more). */
+const SUBMIT_INTERVAL = 3000;
+const lastSubmit = new Map();
 
 /** The user, if they may play FlopoDrive. */
 async function betaUser(userId) {
@@ -22,7 +34,36 @@ async function betaUser(userId) {
 	return user?.isBeta === 1 ? user : null;
 }
 
-/** REST: GET /api/drive/access → { beta, name } (401 without a valid token). */
+/** Beta testers only (after requireAuth). */
+async function requireBeta(req, res, next) {
+	try {
+		if (await betaUser(req.userId)) return next();
+		res.status(403).json({ error: "FlopoDrive est réservé aux bêta-testeurs pour l'instant." });
+	} catch (e) {
+		console.error("Error checking FlopoDrive access:", e);
+		res.status(500).json({ error: "Erreur du serveur." });
+	}
+}
+
+/** Runs a track-of-the-day call: its result as JSON, a DailyError as its status. */
+const dailyCall = (fn) => async (req, res) => {
+	try {
+		res.json(await fn(req));
+	} catch (e) {
+		if (e instanceof DailyError) return res.status(e.status).json({ error: e.message });
+		console.error("FlopoDrive track of the day:", e);
+		res.status(500).json({ error: "Erreur du serveur, réessaie." });
+	}
+};
+
+/**
+ * REST:
+ * - GET /api/drive/access → { beta, name } (401 without a valid token);
+ * - GET /api/drive/daily → today's track: map, leaderboard, my run, yesterday's podium;
+ * - GET /api/drive/daily/:date → a day's leaderboard (frozen once the day is over);
+ * - GET /api/drive/daily/:date/ghost/:userId → a player's best run with its ghost;
+ * - POST /api/drive/daily/runs { date, map, time, splits, car, appearance, ghost? } → rank.
+ */
 export function driveRoutes() {
 	const router = express.Router();
 	router.get("/access", requireAuth, async (req, res) => {
@@ -34,6 +75,37 @@ export function driveRoutes() {
 			res.status(500).json({ error: "Failed to check access." });
 		}
 	});
+
+	router.get(
+		"/daily",
+		requireAuth,
+		requireBeta,
+		dailyCall((req) => daily.today(req.userId)),
+	);
+	router.get(
+		"/daily/:date",
+		requireAuth,
+		requireBeta,
+		dailyCall((req) => daily.day(req.params.date, req.userId)),
+	);
+	router.get(
+		"/daily/:date/ghost/:userId",
+		requireAuth,
+		requireBeta,
+		dailyCall((req) => daily.ghost(req.params.date, req.params.userId)),
+	);
+	router.post(
+		"/daily/runs",
+		requireAuth,
+		requireBeta,
+		dailyCall(async (req) => {
+			const now = Date.now();
+			if (now - (lastSubmit.get(req.userId) ?? 0) < SUBMIT_INTERVAL)
+				throw new DailyError(429, "Doucement : un temps à la fois.");
+			lastSubmit.set(req.userId, now);
+			return daily.submit(req.userId, req.body);
+		}),
+	);
 	return router;
 }
 
