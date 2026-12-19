@@ -38,6 +38,7 @@ model User {
   sudokuStats   SudokuStat[]
   motsFlechesStats MotsFlechesStat[]
   driveOtdRuns  DriveOtdRun[]
+  driveTrophies DriveTrophy[]
   transactions  Transaction[]
   patchNotes    PatchNote[]
 
@@ -278,6 +279,8 @@ model DriveOtd {
   date      String   @unique
   map       String?
   createdAt DateTime @default(now()) @map("created_at")
+  /// When the final ranking's trophies were given (null: not yet, or the day is not over).
+  settledAt DateTime? @map("settled_at")
 
   runs DriveOtdRun[]
 
@@ -309,6 +312,25 @@ model DriveOtdRun {
   @@unique([otdId, userId])
   @@index([otdId, time, setAt])
   @@map("drive_otd_runs")
+}
+
+/// A FlopoDrive trophy (tier 1 bronze … 5 the top of a track of the day), won in
+/// multiplayer or with the final ranking of a track of the day (see drive-trophies.js).
+model DriveTrophy {
+  id        Int      @id @default(autoincrement())
+  userId    String   @map("user_id")
+  tier      Int
+  /// race, timeAttack, cup, dailyRoom or daily.
+  source    String
+  /// The room's name, or the date of the track of the day.
+  label     String
+  rank      Int?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("drive_trophies")
 }
 
 model UserFeaturedSkin {

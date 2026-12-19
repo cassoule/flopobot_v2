@@ -114,6 +114,20 @@ export const driveDailyStore = {
 	async players(day) {
 		return prisma.driveOtdRun.count({ where: { otdId: day.id } });
 	},
+
+	/** The days over (before this date) with runs whose trophies are not given yet. */
+	async unsettled(before) {
+		return prisma.driveOtd.findMany({
+			where: { date: { lt: before }, settledAt: null, runs: { some: {} } },
+			orderBy: { date: "asc" },
+		});
+	},
+
+	/** Marks the day's trophies given; false if another call got there first. */
+	async settle(day) {
+		const { count } = await prisma.driveOtd.updateMany({ where: { id: day.id, settledAt: null }, data: { settledAt: new Date() } });
+		return count === 1;
+	},
 };
 
 /** Opens today's track (midnight cron): yesterday's leaderboard is frozen from now on. */

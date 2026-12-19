@@ -11,6 +11,7 @@ import * as marketService from "../services/market.service.js";
 import * as csSkinService from "../services/csSkin.service.js";
 import * as csPriceService from "../services/csPrice.service.js";
 import { openTodaysDriveOtd } from "../services/driveDaily.service.js";
+import { settleDriveDays } from "../services/driveTrophy.service.js";
 import { activeInventories, activePredis, activeSearchs, pokerRooms, skins } from "../game/state.js";
 import { emitMarketUpdate } from "../server/socket.js";
 import { handleMarketOfferClosing, handleMarketOfferOpening } from "./marketNotifs.js";
@@ -289,8 +290,10 @@ export function setupCronJobs(client, io) {
 				initTodaysSOTD();
 				initTodaysSudokuOTD();
 				initTodaysMotsFlechesOTD(null, { persistentRetry: true });
-				// FlopoDrive: today's track opens, yesterday's leaderboard is frozen.
-				openTodaysDriveOtd().catch((e) => console.error("[Cron] FlopoDrive track of the day:", e));
+				// FlopoDrive: today's track opens, yesterday's leaderboard is frozen (and gives its trophies).
+				openTodaysDriveOtd()
+					.then(() => settleDriveDays())
+					.catch((e) => console.error("[Cron] FlopoDrive track of the day:", e));
 				//}
 			} catch (e) {
 				console.error("[Cron] Error during daily reset:", e);

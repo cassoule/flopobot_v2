@@ -58,6 +58,8 @@ const CAR_IDS = ['rally', 'roadster', 'muscle', 'gt', 'tractor']
  * @property {(day: DailyDay, limit: number) => Promise<DailyRun[]>} top best runs, fastest first (ties: the first to set it), without ghosts
  * @property {(day: DailyDay, time: number, setAt: number) => Promise<number>} ahead how many runs beat this one
  * @property {(day: DailyDay) => Promise<number>} players how many players have a time
+ * @property {(before: string) => Promise<DailyDay[]>} unsettled the days before this date with runs whose trophies are not given yet (see drive-trophies.js)
+ * @property {(day: DailyDay) => Promise<boolean>} settle marks the day's trophies given; false if they already were
  */
 
 export class DailyError extends Error {
@@ -206,6 +208,8 @@ export function memoryDailyStore(names = (id) => id) {
   /** @typedef {DailyDay & { runs: Map<string, DailyRun> }} MemoryDay */
   /** @type {Map<string, MemoryDay>} */
   const days = new Map()
+  /** Days whose trophies were given. @type {Set<string>} */
+  const settled = new Set()
   /** @param {DailyDay} day */
   const runsOf = (day) => /** @type {MemoryDay} */ (day).runs
   /** @param {DailyDay} day */
@@ -247,6 +251,14 @@ export function memoryDailyStore(names = (id) => id) {
     },
     async players(day) {
       return runsOf(day).size
+    },
+    async unsettled(before) {
+      return [...days.values()].filter((d) => d.date < before && d.runs.size > 0 && !settled.has(d.date))
+    },
+    async settle(day) {
+      if (settled.has(day.date)) return false
+      settled.add(day.date)
+      return true
     },
   }
 }
