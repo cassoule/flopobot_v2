@@ -18,8 +18,20 @@
  *
  * Spectators sit in the room without a car: they are not ranked, need not be ready, and
  * may come in during a race. Their drone's pose is relayed like a car's.
+ *
+ * Modes: a race; a time attack session; a cup (races in rounds: the slowest lose a life
+ * each round, out at none left, until one is left). The daily room (code JOUR) is the
+ * server's own: no host, the track of the day (the first game in posts it: the server does
+ * not generate maps), sessions of 10 minutes one after the other while someone drives.
+ *
+ * Options: `identify` (the account behind a socket), `now`, `claimDailyMap(date, map)`
+ * (the daily leaderboard's map of that day: the same track for both), `onAwards(awards)`
+ * (trophies won at the end of a session or a cup, see drive-trophies.js), `dailyRoom`
+ * (false: no daily room).
  */
 import { randomUUID } from 'node:crypto'
+import { dailyDate } from './drive-daily.js'
+import { placeTier } from './drive-trophies.js'
 
 /** @typedef {import('../src/net/protocol.ts').RoomConfig} RoomConfig */
 /** @typedef {import('../src/net/protocol.ts').RoomState} RoomState */
@@ -41,6 +53,8 @@ import { randomUUID } from 'node:crypto'
  * @property {boolean} spectator no car: watches the race
  * @property {BotLevel | null} bot driven by the host's game
  * @property {ServerRoom | null} room
+ * @property {string | null} account the account behind it (identify), null for a guest
+ * @property {boolean} out cup: eliminated (watches until the cup is over)
  * @property {number | null} finishTime race finish (s)
  * @property {number | null} best time attack best run (s)
  * @property {number} gates
@@ -61,21 +75,33 @@ import { randomUUID } from 'node:crypto'
  * @property {number | null} endAt
  * @property {number | null} firstFinishAt
  * @property {number} resultsUntil
+ * @property {string | null} daily the daily room: the date of its track
+ * @property {import('../src/net/protocol.ts').CupState | null} cup
+ * @property {import('../src/net/protocol.ts').Award[]} awards trophies won in the session just over
  */
 
 // Keep in step with src/net/protocol.ts.
-const PROTOCOL_VERSION = 3
+const PROTOCOL_VERSION = 4
 const MAX_PLAYERS = 8
 const MAX_SPECTATORS = 8
 const SESSION_DURATIONS = [180, 300, 600]
+const CUP_LIVES = [1, 2, 3]
+const DAILY_ROOM_CODE = 'JOUR'
+const DAILY_SESSION = 600
+/** Cup: once someone has finished a round, the others have this long (ms). */
+const CUP_GRACE_MS = 30_000
+/** Cup: the round's results, before the next one (ms). */
+const CUP_BREAK_MS = 8_000
 const COUNTDOWN_MS = 4000
 const BOT_LEVELS = ['easy', 'medium', 'hard', 'expert']
 /** Race: once someone has finished, the others have this long (ms). */
 const RACE_GRACE_MS = 45_000
 /** Race: longest race (ms). */
 const RACE_MAX_MS = 20 * 60_000
-/** How long the results stay up before the room is open again (ms). */
+/** How long the results stay up before the room is open again (ms); the daily room's next session starts then. */
 const RESULTS_MS = 12_000
+/** Trophies need at least this many people ranked. */
+const TROPHY_FIELD = 2
 /** Fastest plausible run (s), and the slack on the server clock (s). */
 const MIN_RUN = 4
 const CLOCK_SLACK = 2
@@ -108,12 +134,16 @@ function sanitizeProfile(raw, fallbackName = 'Pilote') {
 function sanitizeConfig(raw, base) {
   const c = record(raw)
   return {
-    mode: c.mode === 'race' || c.mode === 'timeAttack' ? c.mode : base.mode,
+    mode: c.mode === 'race' || c.mode === 'timeAttack' || c.mode === 'cup' ? c.mode : base.mode,
     map: typeof c.map === 'string' && c.map.length <= 800 ? c.map : base.map,
     duration: SESSION_DURATIONS.includes(/** @type {number} */ (c.duration)) ? /** @type {number} */ (c.duration) : base.duration,
     collisions: typeof c.collisions === 'boolean' ? c.collisions : base.collisions,
+    lives: CUP_LIVES.includes(/** @type {number} */ (c.lives)) ? /** @type {number} */ (c.lives) : (base.lives ?? 1),
   }
 }
+
+/** Started all together from the grid: a race, a cup round. @param {RoomConfig['mode']} mode */
+const gridMode = (mode) => mode === 'race' || mode === 'cup'
 
 /** @param {unknown} raw @returns {CarState | null} */
 function sanitizeState(raw) {
@@ -135,6 +165,8 @@ const newPlayer = (id, name) => ({
   spectator: false,
   bot: null,
   room: null,
+  account: null,
+  out: false,
   finishTime: null,
   best: null,
   gates: 0,
@@ -162,15 +194,47 @@ const spectators = (room) => [...room.players.values()].filter((p) => p.spectato
 const people = (room) => [...room.players.values()].filter((p) => !p.bot)
 /** @param {ServerRoom} room */
 const racing = (room) => room.phase === 'countdown' || room.phase === 'running'
+/** A cup under way (between its rounds too). @param {ServerRoom} room */
+const cupOn = (room) => room.config.mode === 'cup' && room.cup !== null && !room.cup.over && room.phase !== 'waiting'
 
 /**
  * @param {import('socket.io').Namespace | import('socket.io').Server} nsp
- * @param {{ identify?: (socket: import('socket.io').Socket) => { id?: string, name?: string } | undefined, now?: () => number }} [options]
+ * @param {{
+ *   identify?: (socket: import('socket.io').Socket) => { id?: string, name?: string } | undefined,
+ *   now?: () => number,
+ *   claimDailyMap?: (date: string, map: string) => Promise<string>,
+ *   onAwards?: (awards: import('./drive-trophies.js').TrophyAward[]) => unknown,
+ *   dailyRoom?: boolean,
+ * }} [options]
  */
 export function attachDriveRooms(nsp, options = {}) {
   const now = options.now ?? Date.now
   /** @type {Map<string, ServerRoom>} */
   const rooms = new Map()
+
+  /** @param {string} code @param {string} name @param {RoomConfig} config @param {string} hostId @returns {ServerRoom} */
+  const newRoom = (code, name, config, hostId) => ({
+    code,
+    name,
+    config,
+    phase: 'waiting',
+    players: new Map(),
+    hostId,
+    startAt: null,
+    endAt: null,
+    firstFinishAt: null,
+    resultsUntil: 0,
+    daily: null,
+    cup: null,
+    awards: [],
+  })
+
+  // The server's own room on the track of the day (no host: its sessions run by themselves).
+  if (options.dailyRoom !== false) {
+    const room = newRoom(DAILY_ROOM_CODE, 'Serveur du jour', { mode: 'timeAttack', map: '', duration: DAILY_SESSION, collisions: false, lives: 1 }, '')
+    room.daily = dailyDate(now())
+    rooms.set(room.code, room)
+  }
 
   /** @param {ServerRoom} room */
   const channel = (room) => `drive:${room.code}`
@@ -189,14 +253,14 @@ export function attachDriveRooms(nsp, options = {}) {
       id: p.id,
       name: p.name,
       bot: p.bot !== null,
-      time: room.config.mode === 'race' ? p.finishTime : p.best,
+      time: gridMode(room.config.mode) ? p.finishTime : p.best,
       gates: p.gates,
-      splits: room.config.mode === 'race' ? p.splits : [],
+      splits: gridMode(room.config.mode) ? p.splits : [],
       finished: p.finishTime !== null,
       runs: p.runs,
       lastGateAt: p.lastGateAt,
     }))
-    if (room.config.mode === 'race') {
+    if (gridMode(room.config.mode)) {
       list.sort((a, b) =>
         a.finished !== b.finished ? (a.finished ? -1 : 1) : a.finished ? (a.time ?? 0) - (b.time ?? 0) : b.gates - a.gates || a.lastGateAt - b.lastGateAt,
       )
@@ -226,6 +290,9 @@ export function attachDriveRooms(nsp, options = {}) {
     endAt: room.endAt,
     standings: standings(room),
     serverNow: now(),
+    daily: room.daily,
+    cup: room.cup,
+    awards: room.awards,
   })
 
   /** @param {ServerRoom} room */
@@ -239,6 +306,19 @@ export function attachDriveRooms(nsp, options = {}) {
     room.players.delete(player.id)
     socket.leave(channel(room))
     socket.emit('room', null)
+    // Out of a cup under way: out of the cup.
+    const cup = room.cup
+    if (cup && cupOn(room) && (cup.lives[player.id] ?? 0) > 0) {
+      cup.lives[player.id] = 0
+      cup.out.push(player.id)
+    }
+    player.out = false
+    if (room.daily !== null) {
+      // The daily room stays; empty, it waits for the next driver.
+      if (people(room).length === 0 && room.phase !== 'waiting') endSession(room, false)
+      broadcast(room)
+      return
+    }
     if (people(room).length === 0) {
       rooms.delete(room.code) // bots alone do not keep a room open
       return
@@ -269,7 +349,7 @@ export function attachDriveRooms(nsp, options = {}) {
 
   /** A gate crossed by a driver (race). @param {ServerRoom} room @param {ServerPlayer} p @param {unknown} raw */
   const progress = (room, p, raw) => {
-    if (room.phase !== 'running' || room.config.mode !== 'race' || p.spectator || p.finishTime !== null) return
+    if (room.phase !== 'running' || !gridMode(room.config.mode) || p.spectator || p.finishTime !== null) return
     const data = record(raw)
     const gates = data.gates
     if (!Number.isInteger(gates) || /** @type {number} */ (gates) <= p.gates || /** @type {number} */ (gates) > p.gates + 2) return
@@ -293,7 +373,7 @@ export function attachDriveRooms(nsp, options = {}) {
     if (room.phase !== 'running' || !finite(time)) return 'La course n’est plus en cours'
     // Plausible: not faster than the server clock allows (nor absurdly fast).
     if (time < MIN_RUN || time > elapsed(room) + CLOCK_SLACK) return 'Temps refusé par le serveur (horloges désynchronisées ?)'
-    if (room.config.mode === 'race') {
+    if (gridMode(room.config.mode)) {
       if (p.finishTime !== null) return 'Arrivée déjà enregistrée'
       p.finishTime = time
       if (room.firstFinishAt === null) room.firstFinishAt = now()
@@ -305,6 +385,112 @@ export function attachDriveRooms(nsp, options = {}) {
     return null
   }
 
+  /** Countdown to a race, a session, a cup round: everyone's run starts afresh. @param {ServerRoom} room */
+  const startCountdown = (room) => {
+    for (const p of room.players.values()) resetRun(p)
+    room.phase = 'countdown'
+    room.startAt = now() + COUNTDOWN_MS
+    room.endAt = room.config.mode === 'timeAttack' ? room.startAt + room.config.duration * 1000 : null
+    room.firstFinishAt = null
+    room.awards = []
+    if (room.cup) room.cup.lost = []
+    broadcast(room)
+  }
+
+  /**
+   * The trophies of a session (its ranking) or of a cup (its final order): only for people,
+   * with at least TROPHY_FIELD of them ranked.
+   * @param {ServerRoom} room @param {'session' | 'cup'} kind @param {Array<{ id: string, bot: boolean }>} order best first
+   */
+  const award = (room, kind, order) => {
+    if (order.filter((s) => !s.bot).length < TROPHY_FIELD) return
+    /** @type {import('./drive-trophies.js').TrophyAward[]} */
+    const won = []
+    order.forEach((s, i) => {
+      const p = room.players.get(s.id)
+      if (s.bot || !p) return
+      const tier = placeTier(kind, i + 1, order.length)
+      room.awards.push({ id: p.id, tier })
+      const source = kind === 'cup' ? 'cup' : room.daily !== null ? 'dailyRoom' : room.config.mode === 'race' ? 'race' : 'timeAttack'
+      won.push({ userId: p.account ?? p.name, name: p.name, tier, source, label: room.daily !== null ? `Serveur du jour, ${room.daily}` : room.name, rank: i + 1 })
+    })
+    if (won.length > 0 && options.onAwards) {
+      Promise.resolve(options.onAwards(won)).catch((/** @type {unknown} */ error) => console.error('[drive] trophies', error))
+    }
+  }
+
+  /** A cup round is over: the slowest lose a life, out at none left. @param {ServerRoom} room */
+  const settleRound = (room) => {
+    const cup = /** @type {NonNullable<ServerRoom['cup']>} */ (room.cup)
+    const order = standings(room)
+    // A quarter of the field each round (one at least), and everyone who did not finish;
+    // never the round's winner.
+    const count = Math.max(Math.max(1, Math.floor(order.length / 4)), order.filter((s) => !s.finished).length)
+    const losers = order.slice(Math.max(1, order.length - count))
+    cup.lost = losers.map((s) => s.id)
+    for (const s of [...losers].reverse()) {
+      cup.lives[s.id] = Math.max(0, (cup.lives[s.id] ?? 1) - 1)
+      if (cup.lives[s.id] > 0) continue
+      cup.out.push(s.id) // the slowest out first
+      const p = room.players.get(s.id)
+      if (p) {
+        p.spectator = true
+        p.out = true
+      }
+    }
+    const left = drivers(room)
+    if (left.length <= 1) {
+      cup.over = true
+      cup.winner = left[0]?.id ?? null
+      const final = [...(cup.winner ? [cup.winner] : []), ...[...cup.out].reverse()]
+      award(room, 'cup', final.map((id) => ({ id, bot: room.players.get(id)?.bot != null })))
+    }
+  }
+
+  /** A session (or a race, a cup round) is over: the results. @param {ServerRoom} room */
+  const showResults = (room) => {
+    const t = now()
+    room.phase = 'results'
+    if (room.config.mode === 'cup' && room.cup) {
+      settleRound(room)
+      room.resultsUntil = t + (room.cup.over ? RESULTS_MS : CUP_BREAK_MS)
+    } else {
+      room.resultsUntil = t + RESULTS_MS
+      award(room, 'session', standings(room).filter((s) => s.time !== null))
+    }
+    broadcast(room)
+  }
+
+  /** Back to the room (or, `next`: the daily room's next session, the cup's next round). @param {ServerRoom} room @param {boolean} next */
+  const endSession = (room, next) => {
+    if (next) return startCountdown(room)
+    room.phase = 'waiting'
+    room.startAt = null
+    room.endAt = null
+    room.awards = []
+    for (const p of room.players.values()) {
+      p.ready = p.bot !== null
+      // The cup is over: everyone on the grid again (as many as fit).
+      if (p.out) {
+        p.out = false
+        if (drivers(room).length < MAX_PLAYERS) p.spectator = false
+      }
+    }
+    broadcast(room)
+  }
+
+  /** The daily room: a new day, a new track (the next game in posts it). @param {ServerRoom} room */
+  const dailyRollover = (room) => {
+    const today = dailyDate(now())
+    if (room.daily === today) return false
+    room.daily = today
+    room.config = { ...room.config, map: '' }
+    return true
+  }
+
+  /** The daily room drives itself: a session as soon as someone drives, the next one after the results. @param {ServerRoom} room */
+  const dailyHasDrivers = (room) => drivers(room).some((p) => p.bot === null)
+
   // Phases move on with the clock.
   const tick = () => {
     const t = now()
@@ -314,21 +500,24 @@ export function attachDriveRooms(nsp, options = {}) {
         broadcast(room)
       } else if (room.phase === 'running') {
         const field = drivers(room)
+        const grace = room.config.mode === 'cup' ? CUP_GRACE_MS : RACE_GRACE_MS
         const over =
           room.config.mode === 'timeAttack'
             ? t >= (room.endAt ?? 0)
-            : field.every((p) => p.finishTime !== null) || (room.firstFinishAt !== null && t >= room.firstFinishAt + RACE_GRACE_MS) || t >= (room.startAt ?? 0) + RACE_MAX_MS
-        if (over) {
-          room.phase = 'results'
-          room.resultsUntil = t + RESULTS_MS
-          broadcast(room)
-        }
+            : field.every((p) => p.finishTime !== null) || (room.firstFinishAt !== null && t >= room.firstFinishAt + grace) || t >= (room.startAt ?? 0) + RACE_MAX_MS
+        if (over) showResults(room)
       } else if (room.phase === 'results' && t >= room.resultsUntil) {
-        room.phase = 'waiting'
-        room.startAt = null
-        room.endAt = null
-        for (const p of room.players.values()) p.ready = p.bot !== null
-        broadcast(room)
+        if (room.daily !== null) {
+          const changed = dailyRollover(room)
+          endSession(room, !changed && dailyHasDrivers(room))
+        } else {
+          const nextRound = room.config.mode === 'cup' && !!room.cup && !room.cup.over && drivers(room).length > 0
+          if (nextRound && room.cup) room.cup.round++
+          endSession(room, nextRound)
+        }
+      } else if (room.phase === 'waiting' && room.daily !== null) {
+        if (dailyRollover(room)) broadcast(room)
+        else if (room.config.map && dailyHasDrivers(room)) startCountdown(room)
       }
     }
   }
@@ -338,6 +527,7 @@ export function attachDriveRooms(nsp, options = {}) {
   nsp.on('connection', (socket) => {
     const identity = options.identify?.(socket) ?? {}
     const player = newPlayer(identity.id ?? randomUUID(), identity.name ?? 'Pilote')
+    player.account = identity.id ?? null
     /** When the bots' poses last came in (ms): apart from the host's own car's. */
     let botStatesAt = 0
     /** @param {unknown} ack @param {object} value */
@@ -365,27 +555,15 @@ export function attachDriveRooms(nsp, options = {}) {
     socket.on('rooms', (ack) => {
       /** @type {RoomSummary[]} */
       const list = [...rooms.values()]
-        .filter((r) => drivers(r).length < MAX_PLAYERS || spectators(r).length < MAX_SPECTATORS)
-        .map((r) => ({ code: r.code, name: r.name, mode: r.config.mode, map: r.config.map, players: drivers(r).length, spectators: spectators(r).length, phase: r.phase }))
+        .filter((r) => r.daily !== null || drivers(r).length < MAX_PLAYERS || spectators(r).length < MAX_SPECTATORS)
+        .map((r) => ({ code: r.code, name: r.name, mode: r.config.mode, map: r.config.map, players: drivers(r).length, spectators: spectators(r).length, phase: r.phase, daily: r.daily !== null }))
       reply(ack, { ok: true, rooms: list })
     })
 
     socket.on('create', (raw, ack) => {
       const data = record(raw)
-      const config = sanitizeConfig(data.config, { mode: 'race', map: 'seed=flopo', duration: 300, collisions: false })
-      /** @type {ServerRoom} */
-      const room = {
-        code: newCode(),
-        name: text(data.name, 24, `Salon de ${player.name}`),
-        config,
-        phase: 'waiting',
-        players: new Map(),
-        hostId: player.id,
-        startAt: null,
-        endAt: null,
-        firstFinishAt: null,
-        resultsUntil: 0,
-      }
+      const config = sanitizeConfig(data.config, { mode: 'race', map: 'seed=flopo', duration: 300, collisions: false, lives: 1 })
+      const room = newRoom(newCode(), text(data.name, 24, `Salon de ${player.name}`), config, player.id)
       rooms.set(room.code, room)
       joinRoom(socket, player, room, false)
       reply(ack, { ok: true, room: snapshot(room) })
@@ -395,8 +573,8 @@ export function attachDriveRooms(nsp, options = {}) {
       const room = rooms.get(text(code, 8, '').toUpperCase())
       if (!room) return fail(ack, 'Salon introuvable')
       if (room.players.has(player.id)) return reply(ack, { ok: true, room: snapshot(room) })
-      // A race under way, or a full grid: in the stands.
-      const spectator = (room.config.mode === 'race' && racing(room)) || drivers(room).length >= MAX_PLAYERS
+      // A race or a cup under way, or a full grid: in the stands.
+      const spectator = (gridMode(room.config.mode) && (racing(room) || cupOn(room))) || drivers(room).length >= MAX_PLAYERS
       if (spectator && spectators(room).length >= MAX_SPECTATORS) return fail(ack, 'Salon complet')
       joinRoom(socket, player, room, spectator)
       reply(ack, { ok: true, room: snapshot(room) })
@@ -404,13 +582,37 @@ export function attachDriveRooms(nsp, options = {}) {
 
     socket.on('leave', () => leaveRoom(socket, player))
 
+    socket.on('dailyMap', async (raw, ack) => {
+      const room = player.room
+      if (!room || room.daily === null) return fail(ack, 'Pas dans le salon du jour')
+      const data = record(raw)
+      if (data.date !== room.daily) return fail(ack, 'La piste du jour a changé : recharge la page')
+      if (typeof data.map !== 'string' || !data.map.startsWith('seed=') || data.map.length > 800) return fail(ack, 'Carte invalide')
+      if (!room.config.map) {
+        const date = room.daily
+        let map = data.map
+        try {
+          if (options.claimDailyMap) map = await options.claimDailyMap(date, data.map)
+        } catch (error) {
+          console.error('[drive] daily map', error)
+        }
+        // (Unless another game got there first, or the day changed meanwhile.)
+        if (room.daily === date && !room.config.map) {
+          room.config = { ...room.config, map }
+          broadcast(room)
+        }
+      }
+      reply(ack, { ok: true })
+    })
+
     socket.on('spectate', (on, ack) => {
       const room = player.room
       if (!room) return fail(ack, 'Pas dans un salon')
       const watch = on === true
       if (watch === player.spectator) return reply(ack, { ok: true })
       if (watch && spectators(room).length >= MAX_SPECTATORS) return fail(ack, 'Trop de spectateurs')
-      if (!watch && room.phase !== 'waiting') return fail(ack, 'Tu prendras le volant à la fin de la course')
+      if (!watch && player.out) return fail(ack, 'Éliminé : tu reprendras le volant à la prochaine coupe')
+      if (!watch && room.phase !== 'waiting' && (gridMode(room.config.mode) || room.daily === null)) return fail(ack, 'Tu prendras le volant à la fin de la course')
       if (!watch && drivers(room).length >= MAX_PLAYERS) return fail(ack, 'La grille est complète')
       player.spectator = watch
       player.ready = false
@@ -449,12 +651,19 @@ export function attachDriveRooms(nsp, options = {}) {
       const field = drivers(room)
       if (field.length === 0) return fail(ack, 'Personne sur la grille : ajoute un bot ou prends le volant')
       if (field.some((p) => p.bot === null && p.id !== room.hostId && !p.ready)) return fail(ack, 'Tout le monde n’est pas prêt')
-      for (const p of room.players.values()) resetRun(p)
-      room.phase = 'countdown'
-      room.startAt = now() + COUNTDOWN_MS
-      room.endAt = room.config.mode === 'timeAttack' ? room.startAt + room.config.duration * 1000 : null
-      room.firstFinishAt = null
-      broadcast(room)
+      room.cup =
+        room.config.mode === 'cup'
+          ? {
+              round: 1,
+              lives: Object.fromEntries(field.map((p) => [p.id, room.config.lives])),
+              lost: [],
+              out: [],
+              names: Object.fromEntries(field.map((p) => [p.id, p.name])),
+              winner: null,
+              over: false,
+            }
+          : null
+      startCountdown(room)
       reply(ack, { ok: true })
     })
 

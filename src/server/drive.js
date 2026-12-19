@@ -2,6 +2,7 @@ import express from "express";
 import { attachDriveRooms } from "./drive-rooms.js";
 import { DailyError, createDriveDaily } from "./drive-daily.js";
 import { driveDailyStore } from "../services/driveDaily.service.js";
+import { driveTrophies, settleDriveDays } from "../services/driveTrophy.service.js";
 import prisma from "../prisma/client.js";
 import { maintenance } from "../game/state.js";
 import { requireAuth, verifyToken } from "./middleware/auth.js";
@@ -16,6 +17,13 @@ import { requireAuth, verifyToken } from "./middleware/auth.js";
  * Track of the day (see drive-daily.js, a copy of the game's server/drive-daily.js): one
  * short track a day for everyone, and a global leaderboard that freezes at midnight
  * (Paris), when the next track comes out.
+ *
+ * Trophies (see drive-trophies.js): won at the end of a multiplayer session or cup (the
+ * rooms hand them over), and with the final ranking of each track of the day (given once
+ * the day is over: at midnight, and with the first request of the day).
+ *
+ * The rooms include the server's own "daily room" (code JOUR): the track of the day, time
+ * attack sessions of 10 minutes one after the other while someone drives.
  */
 
 const daily = createDriveDaily(driveDailyStore);
@@ -62,7 +70,8 @@ const dailyCall = (fn) => async (req, res) => {
  * - GET /api/drive/daily → today's track: map, leaderboard, my run, yesterday's podium;
  * - GET /api/drive/daily/:date → a day's leaderboard (frozen once the day is over);
  * - GET /api/drive/daily/:date/ghost/:userId → a player's best run with its ghost;
- * - POST /api/drive/daily/runs { date, map, time, splits, car, appearance, ghost? } → rank.
+ * - POST /api/drive/daily/runs { date, map, time, splits, car, appearance, ghost? } → rank;
+ * - GET /api/drive/trophies → { summary: my trophies, top, me, players } (the leaderboard).
  */
 export function driveRoutes() {
 	const router = express.Router();
@@ -80,7 +89,17 @@ export function driveRoutes() {
 		"/daily",
 		requireAuth,
 		requireBeta,
-		dailyCall((req) => daily.today(req.userId)),
+		dailyCall(async (req) => {
+			// (The midnight cron gives yesterday's trophies; this catches up after a restart.)
+			settleDriveDays().catch((e) => console.error("FlopoDrive trophies:", e));
+			return daily.today(req.userId);
+		}),
+	);
+	router.get(
+		"/trophies",
+		requireAuth,
+		requireBeta,
+		dailyCall(async (req) => ({ summary: await driveTrophies.summary(req.userId), ...(await driveTrophies.leaderboard(req.userId)) })),
 	);
 	router.get(
 		"/daily/:date",
@@ -139,6 +158,11 @@ export function initializeDrive(io) {
 		}
 	});
 
-	attachDriveRooms(drive, { identify: (socket) => ({ id: socket.userId, name: socket.userName }) });
+	attachDriveRooms(drive, {
+		identify: (socket) => ({ id: socket.userId, name: socket.userName }),
+		// The daily room's track is the leaderboard's: the same map for both.
+		claimDailyMap: async (date, map) => driveDailyStore.claimMap(await driveDailyStore.day(date), map),
+		onAwards: (awards) => driveTrophies.award(awards),
+	});
 	console.log("[FlopoDrive rooms on /drive]");
 }
