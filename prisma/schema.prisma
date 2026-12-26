@@ -320,10 +320,11 @@ model DriveTrophy {
   id        Int      @id @default(autoincrement())
   userId    String   @map("user_id")
   tier      Int
-  /// race, timeAttack, cup, dailyRoom or daily.
+  /// race, timeAttack, cup, dailyRoom, daily or medal.
   source    String
   /// The room's name, or the date of the track of the day.
   label     String
+  /// The place (a medal: 1 Flopo, 2 gold, 3 silver, 4 bronze).
   rank      Int?
   createdAt DateTime @default(now()) @map("created_at")
 

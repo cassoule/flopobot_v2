@@ -20,7 +20,8 @@ import { requireAuth, verifyToken } from "./middleware/auth.js";
  *
  * Trophies (see drive-trophies.js): won at the end of a multiplayer session or cup (the
  * rooms hand them over), and with the final ranking of each track of the day (given once
- * the day is over: at midnight, and with the first request of the day).
+ * the day is over: at midnight, and with the first request of the day), and with the
+ * medals of the track of the day (each medal reached, once a day: with the run posted).
  *
  * The rooms include the server's own "daily room" (code JOUR): the track of the day, time
  * attack sessions of 10 minutes one after the other while someone drives.
@@ -70,7 +71,8 @@ const dailyCall = (fn) => async (req, res) => {
  * - GET /api/drive/daily → today's track: map, leaderboard, my run, yesterday's podium;
  * - GET /api/drive/daily/:date → a day's leaderboard (frozen once the day is over);
  * - GET /api/drive/daily/:date/ghost/:userId → a player's best run with its ghost;
- * - POST /api/drive/daily/runs { date, map, time, splits, car, appearance, ghost? } → rank;
+ * - POST /api/drive/daily/runs { date, map, time, splits, car, appearance, ghost?, medal? } → rank,
+ *   and the trophies of the medal reached (once a day each);
  * - GET /api/drive/trophies → { summary: my trophies, top, me, players } (the leaderboard).
  */
 export function driveRoutes() {
@@ -122,7 +124,15 @@ export function driveRoutes() {
 			if (now - (lastSubmit.get(req.userId) ?? 0) < SUBMIT_INTERVAL)
 				throw new DailyError(429, "Doucement : un temps à la fois.");
 			lastSubmit.set(req.userId, now);
-			return daily.submit(req.userId, req.body);
+			const result = await daily.submit(req.userId, req.body);
+			// The medal reached: its trophies (and those of the medals below it), once a day.
+			const medals = await driveTrophies.awardMedal({
+				userId: req.userId,
+				name: req.userId,
+				date: req.body.date,
+				medal: req.body.medal,
+			});
+			return { ...result, medals };
 		}),
 	);
 	return router;

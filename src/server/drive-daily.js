@@ -28,7 +28,7 @@ const MIN_TIME = 8_000
 const MAX_TIME = 15 * 60_000
 /** Longest ghost kept (characters, ≈ 1 KB per second of driving). */
 const MAX_GHOST = 400_000
-const CAR_IDS = ['rally', 'roadster', 'muscle', 'gt', 'tractor']
+const CAR_IDS = ['rally', 'roadster', 'muscle', 'gt', 'buggy', 'tractor']
 
 /**
  * @typedef {object} DailyDay
