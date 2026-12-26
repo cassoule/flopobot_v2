@@ -13,6 +13,8 @@
  *   await trophies.leaderboard()            → the players with the most points
  *   await trophies.settleDaily(dailyStore)  → the days over and not settled yet: their final
  *                                             ranking gives its trophies (once)
+ *   await trophies.awardMedal({ userId, name, date, medal }) → the medal reached on a track
+ *                                             of the day (and those below it): their trophies, once a day
  *
  * Won:
  * - multiplayer session (race, time attack, the daily room's sessions), at least two people
@@ -22,7 +24,10 @@
  * - track of the day, its final ranking (at midnight): 1st tier 5, podium tier 4 (with fewer
  *   than 5 players, one tier less), top 10 % (5 at least) tier 3, first half tier 2, the
  *   others tier 1.
- * One trophy per player per event, of the best tier reached.
+ * - track of the day, the medals (bronze, silver, gold, Flopo) of a run: each medal reached
+ *   that day, once, bronze and silver tier 1, gold and Flopo tier 2 (a run straight to the
+ *   Flopo medal gets the four).
+ * One trophy per player per event, of the best tier reached (bar the medals: one each).
  */
 
 /** What a trophy of each tier is worth (index: tier − 1). Keep in step with src/net/protocol.ts. */
@@ -31,8 +36,15 @@ export const TROPHY_POINTS = [1, 3, 10, 30, 100]
 const LEADERBOARD_SIZE = 20
 const RECENT = 8
 
+/** The medals of a track of the day, the lowest first, and the tier of their trophy. */
+export const MEDAL_IDS = ['bronze', 'silver', 'gold', 'flopo']
+/** @type {Record<string, 1 | 2>} */
+const MEDAL_TIERS = { bronze: 1, silver: 1, gold: 2, flopo: 2 }
+/** A medal's trophy keeps its medal in `rank`: 1 Flopo, 2 gold, 3 silver, 4 bronze. */
+const medalRank = (/** @type {string} */ medal) => MEDAL_IDS.length - MEDAL_IDS.indexOf(medal)
+
 /**
- * @typedef {'race' | 'timeAttack' | 'cup' | 'dailyRoom' | 'daily'} TrophySource
+ * @typedef {'race' | 'timeAttack' | 'cup' | 'dailyRoom' | 'daily' | 'medal'} TrophySource
  *
  * @typedef {object} TrophyAward
  * @property {string} userId
@@ -59,6 +71,7 @@ const RECENT = 8
  * @property {(userId: string) => Promise<number[]>} tiers a player's trophies by tier
  * @property {(userId: string, limit: number) => Promise<TrophyRow[]>} recent last won first
  * @property {() => Promise<TrophyTotals[]>} totals everyone with a trophy
+ * @property {(userId: string, source: TrophySource, label: string) => Promise<Array<number | null>>} labelled the ranks of a player's trophies of this source and label
  *
  * @typedef {object} SettleableDailyStore days of the track of the day not settled yet
  * @property {(before: string) => Promise<any[]>} unsettled the days (`{ id, date }`) before this date with runs, not settled yet
@@ -96,6 +109,21 @@ export function createDriveTrophies(store, { now = () => Date.now(), dailyDate }
       if (awards.length === 0) return
       const at = now()
       await store.add(awards.map((a) => ({ ...a, at })))
+    },
+
+    /**
+     * A run of the track of the day reached this medal: a trophy for it and for each one
+     * below it, those not won yet that day. Returns the trophies won (best first).
+     * @param {{ userId: string, name: string, date: string, medal: unknown }} run
+     * @returns {Promise<Array<{ medal: string, tier: 1 | 2 }>>}
+     */
+    async awardMedal({ userId, name, date, medal }) {
+      if (typeof medal !== 'string' || !MEDAL_IDS.includes(medal)) return []
+      const have = new Set(await store.labelled(userId, 'medal', date))
+      const won = MEDAL_IDS.slice(0, MEDAL_IDS.indexOf(medal) + 1).filter((m) => !have.has(medalRank(m)))
+      if (won.length === 0) return []
+      await this.award(won.map((m) => ({ userId, name, tier: MEDAL_TIERS[m], source: 'medal', label: date, rank: medalRank(m) })))
+      return won.reverse().map((m) => ({ medal: m, tier: MEDAL_TIERS[m] }))
     },
 
     /** @param {string} userId */
@@ -156,6 +184,9 @@ export function memoryTrophyStore() {
         .slice(-limit)
         .reverse()
         .map((a) => ({ tier: a.tier, source: a.source, label: a.label, rank: a.rank ?? null, at: a.at }))
+    },
+    async labelled(userId, source, label) {
+      return all.filter((a) => a.userId === userId && a.source === source && a.label === label).map((a) => a.rank ?? null)
     },
     async totals() {
       /** @type {Map<string, string>} */

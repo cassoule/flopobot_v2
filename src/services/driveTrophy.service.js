@@ -37,6 +37,11 @@ export const driveTrophyStore = {
 		return rows.map((r) => ({ tier: r.tier, source: r.source, label: r.label, rank: r.rank, at: r.createdAt.getTime() }));
 	},
 
+	async labelled(userId, source, label) {
+		const rows = await prisma.driveTrophy.findMany({ where: { userId, source, label }, select: { rank: true } });
+		return rows.map((r) => r.rank);
+	},
+
 	async totals() {
 		const rows = await prisma.driveTrophy.groupBy({ by: ["userId", "tier"], _count: { _all: true } });
 		const users = await prisma.user.findMany({
