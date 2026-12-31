@@ -17,8 +17,8 @@
  *                                             of the day (and those below it): their trophies, once a day
  *
  * Won:
- * - multiplayer session (race, time attack, the daily room's sessions), at least two people
- *   ranked: the winner tier 3, the first half tier 2, the others tier 1;
+ * - multiplayer session (race, time attack, knockout, hunt, the daily room's sessions), at
+ *   least two people ranked: the winner tier 3, the first half tier 2, the others tier 1;
  * - cup, at least two people at the start: the winner tier 4, the first half tier 3, the
  *   others tier 2;
  * - track of the day, its final ranking (at midnight): 1st tier 5, podium tier 4 (with fewer
@@ -44,7 +44,7 @@ const MEDAL_TIERS = { bronze: 1, silver: 1, gold: 2, flopo: 2 }
 const medalRank = (/** @type {string} */ medal) => MEDAL_IDS.length - MEDAL_IDS.indexOf(medal)
 
 /**
- * @typedef {'race' | 'timeAttack' | 'cup' | 'dailyRoom' | 'daily' | 'medal'} TrophySource
+ * @typedef {'race' | 'timeAttack' | 'cup' | 'knockout' | 'hunt' | 'dailyRoom' | 'daily' | 'medal'} TrophySource
  *
  * @typedef {object} TrophyAward
  * @property {string} userId
